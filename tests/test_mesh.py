@@ -14,8 +14,8 @@ def test_execute_generates_expected_mesh(rectangular_plane_data: tuple[np.ndarra
 
     mesh.execute(xb, yb, zb, x1=0.0, x2=1.0, y1=0.0, y2=1.0, dx=0.5, dy=0.5)
 
-    expected_x = np.array([[0.0, 0.5], [0.0, 0.5]])
-    expected_y = np.array([[0.5, 0.5], [0.0, 0.0]])
+    expected_x = np.array([[0.25, 0.75], [0.25, 0.75]])
+    expected_y = np.array([[0.75, 0.75], [0.25, 0.25]])
     expected_z = expected_x + 2.0 * expected_y
 
     npt.assert_allclose(mesh.x, expected_x)
@@ -177,7 +177,7 @@ def test_execute_interpolates_curvilinear_utm_grid_via_lonlat() -> None:
         force_zone_number=30,
         force_zone_letter="N",
     )
-    mesh = MeshStructured("main", coord_type=CoordinateType.UTM)
+    mesh = MeshStructured("main", coord_type=CoordinateType.UTM, utm_zone_number=30, utm_zone_letter="N")
 
     mesh.execute(
         x_utm,
@@ -189,8 +189,6 @@ def test_execute_interpolates_curvilinear_utm_grid_via_lonlat() -> None:
         y2=float(np.max(y_utm)) - 100.0,
         dx=500.0,
         dy=500.0,
-        utm_zone_number=30,
-        utm_zone_letter="N",
     )
 
     target_lat, target_lon = utm.to_latlon(mesh.x, mesh.y, 30, zone_letter="N")
@@ -221,7 +219,8 @@ def test_interpolate_returns_nan_outside_convex_hull() -> None:
 
     assert x_mesh.shape == values.shape
     assert y_mesh.shape == values.shape
-    assert np.isnan(values[-1, -1])
+    assert np.isnan(values[x_mesh + y_mesh > 1]).all()
+    assert np.isfinite(values[x_mesh + y_mesh <= 1]).all()
 
 
 def test_plot_does_not_mutate_bathymetry(rectangular_plane_data) -> None:
@@ -233,3 +232,32 @@ def test_plot_does_not_mutate_bathymetry(rectangular_plane_data) -> None:
     mesh.plot(_show=False)
 
     npt.assert_allclose(mesh.z, before)
+
+@pytest.mark.parametrize('variable', [False, True])
+def test_merged_utm_cloud(variable):
+    lon, lat = np.meshgrid(np.linspace(-3, -2.98, 9), np.linspace(43, 43.02, 9))
+    keep = ~((lon >= -2.994) & (lon <= -2.986) & (lat >= 43.006) & (lat <= 43.014))
+    dl, da = np.meshgrid(np.linspace(-2.994, -2.986, 7), np.linspace(43.006, 43.014, 7))
+    x, y, _, _ = utm.from_latlon(np.r_[lat[keep], da.ravel()], np.r_[lon[keep], dl.ravel()], force_zone_number=30, force_zone_letter='T')
+    z = 10 + .001*(x-x.min()) + .002*(y-y.min()) if variable else np.r_[np.full(keep.sum(), 10.), np.full(49, 5.)]
+    bx, by, _, _ = utm.from_latlon(np.array([43.002,43.018]), np.array([-2.998,-2.982]), force_zone_number=30, force_zone_letter='T')
+    mesh = MeshStructured('cloud', utm_zone_number=30, utm_zone_letter='T')
+    mesh.execute(x,y,z,x1=bx[0],x2=bx[1],y1=by[0],y2=by[1],dx=200,dy=200)
+    assert np.isfinite(mesh.z).all()
+    if variable:
+        npt.assert_allclose(mesh.z, 10+.001*(mesh.x-x.min())+.002*(mesh.y-y.min()), atol=1e-10)
+    else:
+        assert mesh.z.min() >= 5-1e-10
+        assert mesh.z.max() <= 10+1e-10
+    mesh.execute(x,y,z,x1=x.min()-400,x2=x.max()+400,y1=y.min()-400,y2=y.max()+400,dx=200,dy=200)
+    assert np.isnan(mesh.z[:,0]).all()
+
+@pytest.mark.parametrize('zone', [dict(utm_zone_number=30), dict(utm_zone_letter='T')])
+def test_incomplete_zone(zone, rectangular_plane_data):
+    with pytest.raises(ValueError, match='provided together'):
+        MeshStructured('bad', **zone).execute(*rectangular_plane_data, x1=0,x2=1,y1=0,y2=1)
+
+def test_incompatible_source_shapes():
+    with pytest.raises(ValueError):
+        MeshStructured('bad').execute(np.zeros(4),np.zeros(4),np.zeros((2,2)),x1=0,x2=1,y1=0,y2=1)
+

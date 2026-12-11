@@ -186,6 +186,10 @@ class MeshStructured:
             names=("xb", "yb", "zb"),
             arrays=(xb_array, yb_array, zb_array),
         )
+        if self.coord_type is CoordinateType.UTM and (
+            (self.utm_zone_number is None) != (self.utm_zone_letter is None)
+        ):
+            raise ValueError("utm_zone_number and utm_zone_letter must be provided together.")
         validate_sampling_fraction(factor_select)
 
         self._set_definition(
@@ -424,7 +428,15 @@ class MeshStructured:
             zone_number,
             zone_letter=zone_letter,
         )
-        lon_axis, lat_axis = self._rectilinear_axes(source_lon, source_lat)
+        try:
+            lon_axis, lat_axis = self._rectilinear_axes(source_lon, source_lat)
+        except ValueError:
+            # Without a recoverable geographic grid, triangulate in model metres.
+            # The shared interpolator preserves NaN outside the convex hull.
+            return interpolate_to_mesh(
+                self._require_x(), self._require_y(),
+                x_coordinates, y_coordinates, values,
+            )[2]
 
         target_lat, target_lon = utm.to_latlon(
             self._require_x(),
